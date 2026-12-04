@@ -72,9 +72,10 @@ The callable receives a context dictionary:
 
 ### Step Retries
 
-Each step can retry when the underlying agent returns a structured error or
-raises an ordinary `Exception`. Raised exception details are not copied into
-workflow results; the exception type and a stable flow error code are retained.
+Each step can retry when the underlying agent returns a `RunResult` whose `error`
+is a string (including an empty string), or raises an ordinary `Exception`.
+For raised exceptions, workflow results retain the exception type and a stable
+flow error code.
 
 ```python
 flow.step("research", agent=research_agent, max_retry=2)
