@@ -772,7 +772,7 @@ class LightFlow:
                 error=step_result.error,
                 all_steps=all_steps,
             )
-            if step_result.error:
+            if step_result.error is not None:
                 status = FLOW_SKIPPED if step_result.status == FLOW_SKIPPED else FLOW_FAILED
                 error = step_result.error
                 if step_result.status == FLOW_SKIPPED:
@@ -865,7 +865,7 @@ class LightFlow:
                 error=error,
                 attempts=attempt,
                 trace=step_trace,
-                status=FLOW_FAILED if error else FLOW_SUCCESS,
+                status=FLOW_FAILED if error is not None else FLOW_SUCCESS,
                 started_at=started,
                 ended_at=ended,
                 duration_ms=round((ended - started) * 1000, 3),
@@ -883,7 +883,7 @@ class LightFlow:
 
         if (
             last_result
-            and last_result.error
+            and last_result.error is not None
             and step.fallback_agent is not None
             and (not last_timed_out or step.allow_timeout_overlap)
         ):
@@ -929,7 +929,7 @@ class LightFlow:
                 error=error,
                 attempts=last_result.attempts + 1,
                 trace=step_trace,
-                status=FLOW_FAILED if error else FLOW_SUCCESS,
+                status=FLOW_FAILED if error is not None else FLOW_SUCCESS,
                 started_at=started,
                 ended_at=ended,
                 duration_ms=round((ended - started) * 1000, 3),

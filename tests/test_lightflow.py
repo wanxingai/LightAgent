@@ -129,6 +129,42 @@ def test_lightflow_stops_on_step_error_after_retries():
     assert result.trace[-1]["data"]["success"] is False
 
 
+def test_lightflow_stops_after_retries_with_an_empty_error_message():
+    empty_error = RunResult(content="failed", error="")
+    primary = FakeAgent("primary", [empty_error, empty_error])
+    dependent = FakeAgent("dependent", ["should not run"])
+    flow = (
+        LightFlow()
+        .step("primary", agent=primary, max_retry=2)
+        .step("dependent", agent=dependent, depends_on=["primary"])
+    )
+
+    result = flow.run("try it", trace=True)
+
+    assert result.success is False
+    assert result.error == ""
+    assert result.steps[0].status == "failed"
+    assert result.steps[0].attempts == 2
+    assert result.steps[1].status == "skipped"
+    assert not dependent.calls
+    assert result.trace[-1]["data"]["success"] is False
+
+
+def test_lightflow_uses_fallback_and_preserves_its_empty_error_message():
+    empty_error = RunResult(content="failed", error="")
+    primary = FakeAgent("primary", [empty_error])
+    fallback = FakeAgent("fallback", [empty_error])
+    flow = LightFlow().step("primary", agent=primary, fallback_agent=fallback)
+
+    result = flow.run("try it")
+
+    assert len(fallback.calls) == 1
+    assert result.success is False
+    assert result.error == ""
+    assert result.steps[0].status == "failed"
+    assert result.steps[0].used_fallback is True
+
+
 def test_lightflow_detects_unknown_dependency_and_cycles():
     flow = LightFlow().step("write", agent=FakeAgent("writer", ["done"]), depends_on=["missing"])
     try:
