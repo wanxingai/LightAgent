@@ -137,8 +137,12 @@ def normalize_usage(usage: Any) -> dict[str, int]:
             )
             if getattr(usage, name, None) is not None
         }
-    prompt = usage.get("prompt_tokens", usage.get("input_tokens", 0)) or 0
-    completion = usage.get("completion_tokens", usage.get("output_tokens", 0)) or 0
+    prompt = usage.get("prompt_tokens")
+    if prompt is None:
+        prompt = usage.get("input_tokens") or 0
+    completion = usage.get("completion_tokens")
+    if completion is None:
+        completion = usage.get("output_tokens") or 0
     total = usage.get("total_tokens")
     if total is None:
         total = prompt + completion
