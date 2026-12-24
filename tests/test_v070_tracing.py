@@ -3,6 +3,7 @@ import json
 from types import SimpleNamespace
 
 from LightAgent import HookDecision, LightAgent, RunResult, TraceEvent, TraceRecorder
+from LightAgent.tracing import normalize_usage
 
 
 def make_agent():
@@ -403,3 +404,11 @@ def test_after_run_hook_closes_model_error():
     assert lifecycle[0][1]["stage"] == "model_request"
     assert lifecycle[1][1]["success"] is False
     assert lifecycle[1][1]["error"].startswith("[LA-503]")
+
+
+def test_normalize_usage_falls_back_only_for_missing_counts():
+    usage = {"prompt_tokens": None, "input_tokens": 7, "completion_tokens": None, "output_tokens": 3}
+    assert normalize_usage(usage) == {"prompt_tokens": 7, "completion_tokens": 3, "total_tokens": 10}
+
+    usage.update(prompt_tokens=0, completion_tokens=0)
+    assert normalize_usage(usage) == {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
