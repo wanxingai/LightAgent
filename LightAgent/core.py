@@ -35,7 +35,7 @@ from .protocol import (
     MemoryScope,
 )
 from .logger import LoggerManager
-from .tools import ToolRegistry, ToolLoader, AsyncToolDispatcher
+from .tools import ToolRegistry, ToolLoader, AsyncToolDispatcher, _merge_tool_call_deltas
 from .cancellation import CancellationToken
 from .errors import format_error_code, format_lightagent_error
 from .result import RunResult, StreamEvent
@@ -2408,7 +2408,7 @@ class LightAgent:
                     # 初始化变量
                     output = ""
                     output_reasoning_content = ""
-                    tool_calls = []  # 用于存储所有工具调用的信息
+                    calls_by_index = {}
                     tool_responses = []  # 用于存储所有工具调用的结果
                     finish_called = False  # 标记是否调用了finish工具
                     last_chunk = None
@@ -2436,30 +2436,8 @@ class LightAgent:
                             output += content
 
                         try:
-                            # 检查是否有工具调用
-                            if chunk.choices and chunk.choices[0].delta.tool_calls:
-                                tool_call_delta = chunk.choices[0].delta.tool_calls[0]
-
-                                # 获取工具调用的索引，确保它是有效的整数
-                                tool_call_index = tool_call_delta.index if hasattr(tool_call_delta,
-                                                                                   "index") and tool_call_delta.index is not None else 0
-
-                                # 如果工具调用信息尚未记录，初始化一个空字典
-                                if len(tool_calls) <= tool_call_index:
-                                    tool_calls.append({"name": "", "arguments": "", "index": tool_call_index, "title": "", "id": ""})
-
-                                # 更新工具调用的 ID
-                                if hasattr(tool_call_delta, "id") and tool_call_delta.id:
-                                    tool_calls[tool_call_index]["id"] = tool_call_delta.id
-
-                                # 更新工具调用的名称
-                                if hasattr(tool_call_delta.function, "name") and tool_call_delta.function.name:
-                                    tool_calls[tool_call_index]["name"] = tool_call_delta.function.name
-
-                                # 更新工具调用的参数
-                                if hasattr(tool_call_delta.function, "arguments") and tool_call_delta.function.arguments:
-                                    tool_calls[tool_call_index]["arguments"] += tool_call_delta.function.arguments
-
+                            if choice:
+                                _merge_tool_call_deltas(calls_by_index, getattr(choice.delta, "tool_calls", None) or ())
                         except (IndexError, AttributeError, KeyError) as e:
                             self.log("ERROR", "tool_call_error", {
                                 "error": str(e),
@@ -2493,7 +2471,7 @@ class LightAgent:
                                 self.log("INFO", "token_usage", {"usage": chunk.usage})
 
                             # 如果没有任何工具调用，说明整个响应结束，可以直接退出生成器
-                            if not any(tc["name"] for tc in tool_calls):  # tool_calls 是之前收集的工具调用列表
+                            if not any(tc["name"] for tc in calls_by_index.values()):
                                 self.log("INFO", "stream_response", {"output": output})
                                 self._record_trace("model_response", {"content": output})
                                 self._finish_run(success=True, content=output)
@@ -2501,8 +2479,9 @@ class LightAgent:
                             # 否则（有工具调用），不提前退出，让循环自然结束，后续会由循环外的工具处理逻辑接管
 
                         # 如果工具调用结束
-                        if finish_reason in ("tool_calls", "stop") and any(tc["name"] for tc in tool_calls):
-                            # 遍历所有工具调用
+                        if finish_reason in ("tool_calls", "stop"):
+                            # Keep the same order for execution, assistant calls and their results.
+                            tool_calls = [call for _, call in sorted(calls_by_index.items()) if call["name"]]
                             self.log("DEBUG", "stream tool_calls", {"tool_calls": tool_calls})
                             for tool_call in tool_calls:
                                 if tool_call["name"]:  # 确保工具调用有名称

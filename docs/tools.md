@@ -298,6 +298,11 @@ fetch_news.tool_info = {
 
 ### Streaming Tools
 
+With `agent.run(..., stream=True)`, an OpenAI-compatible provider can send
+multiple tool calls in one delta and interleave their argument fragments.
+LightAgent groups fragments by tool index and runs the calls in index order
+when the response finishes. Each result goes back with its matching call ID.
+
 Tools that return Python generators (synchronous) work with the streaming
 execution path. When the model calls a streaming tool in streaming mode,
 chunks are yielded as they are produced:
