@@ -13,6 +13,7 @@ import inspect
 import os
 import re
 import traceback
+from collections.abc import Iterable
 from copy import deepcopy
 from typing import List, Dict, Any, Callable, Union, Generator, AsyncGenerator
 
@@ -26,6 +27,27 @@ _SUPPORTED_TOOL_PARAM_TYPES = {"string", "integer", "number", "boolean", "array"
 _FENCED_JSON_BLOCK = re.compile(
     r"```(?:json)?\s*(.*?)```", re.DOTALL | re.IGNORECASE
 )
+
+
+def _merge_tool_call_deltas(calls: dict[int, dict[str, Any]], deltas: Iterable[Any]) -> None:
+    """Merge every fragment in a Chat Completions delta by its tool index."""
+    for delta in deltas:
+        index = getattr(delta, "index", None)
+        if index is None:
+            index = 0  # Single-call providers may omit the index.
+        if not isinstance(index, int) or index < 0:
+            continue
+        if index not in calls:
+            calls[index] = {"name": "", "arguments": "", "index": index, "title": "", "id": ""}
+
+        call = calls[index]
+        if getattr(delta, "id", None):
+            call["id"] = delta.id
+        function = getattr(delta, "function", None)
+        if getattr(function, "name", None):
+            call["name"] = function.name
+        if getattr(function, "arguments", None):
+            call["arguments"] += function.arguments
 
 
 def _selected_tool_names(payload: Any) -> frozenset[str]:
