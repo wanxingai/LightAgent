@@ -38,7 +38,7 @@ class LoggerManager:
             if log_dir and not os.path.exists(log_dir):
                 os.makedirs(log_dir)
 
-            file_handler = logging.FileHandler(log_file)
+            file_handler = logging.FileHandler(log_file, encoding="utf-8")
             file_handler.setFormatter(formatter)
             logger.addHandler(file_handler)
 
