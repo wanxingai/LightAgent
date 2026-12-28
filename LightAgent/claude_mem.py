@@ -15,9 +15,13 @@ Security and privacy defaults:
 - Iterative fixed-point redaction of nested and unclosed ``<private>`` tags
   plus ``Bearer``/API-key/private-key secrets across ``text``, ``title``, and
   ``metadata`` recursively before ``POST /api/memory/save``.
-- Fails closed on missing/blank ``project`` or ``user_id``; filters read results
-  by ``project``; never auto-saves on every chat turn unless explicitly opted
-  in via ``auto_save=True`` or ``save_memory()``; degrades gracefully offline.
+- Explicit per-user+project namespace isolation across the entire
+  ``MemoryProtocol`` path (``project:<encoded>:user:<encoded>`` or
+  ``user:<encoded>``), fail-closed record scope verification that rejects
+  missing/unscoped/mismatched/conflicting attribution without deriving
+  ownership from the caller, no raw ``observations`` or ``timeline`` blobs
+  in ``MemoryProtocol.retrieve()`` results, write-side ownership metadata
+  conflict rejection, and strict boolean opt-in for ``auto_save``.
 """
 
 from __future__ import annotations
@@ -36,11 +40,16 @@ from typing import Any, Mapping, Sequence
 
 DEFAULT_WORKER_URL = "http://127.0.0.1:37777"
 USER_AGENT = "claude-mem-lightagent/0.1.0"
+SUPPORTED_WORKER_VERSION = "claude-mem@17.18.1"
 PINNED_STDIO_MCP = "npx -y claude-mem@17.18.1 mcp"
 HOSTED_MCP_URL = "https://cmem.ai/api/mcp"
 MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 DEFAULT_TIMEOUT_SECONDS = 5.0
 MAX_OBSERVATION_IDS = 100
+
+_SCOPED_PROJECT_PREFIX = "project:"
+_SCOPED_USER_MARKER = ":user:"
+_USER_ONLY_PREFIX = "user:"
 
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _OBSERVATION_ID_RE = re.compile(r"#(\d+)\b")
@@ -92,9 +101,58 @@ def validate_project(project: Any) -> str:
     return project.strip()
 
 
+def scoped_user_project(project: str | None, user_id: str) -> str:
+    """Build an unambiguous, isolated per-user Claude-Mem project namespace.
+
+    Percent-encodes ``project`` and ``user_id`` with ``safe=""`` so distinct
+    ``(project, user_id)`` pairs can never collide on delimiter characters.
+    """
+    clean_user = validate_project(user_id)
+    encoded_user = urllib.parse.quote(clean_user, safe="")
+    if project is None:
+        return f"{_USER_ONLY_PREFIX}{encoded_user}"
+    clean_project = validate_project(project)
+    encoded_project = urllib.parse.quote(clean_project, safe="")
+    return f"{_SCOPED_PROJECT_PREFIX}{encoded_project}{_SCOPED_USER_MARKER}{encoded_user}"
+
+
+def parse_scoped_user_project(scoped_project: Any) -> tuple[str | None, str] | None:
+    """Parse a canonical per-user namespace back into ``(project, user_id)``.
+
+    Returns ``None`` when ``scoped_project`` is missing, non-string, or not a
+    canonical namespace produced by ``scoped_user_project``.
+    """
+    if not isinstance(scoped_project, str) or not scoped_project:
+        return None
+    try:
+        if scoped_project.startswith(_SCOPED_PROJECT_PREFIX):
+            rest = scoped_project[len(_SCOPED_PROJECT_PREFIX):]
+            if _SCOPED_USER_MARKER not in rest:
+                return None
+            raw_project, raw_user = rest.split(_SCOPED_USER_MARKER, 1)
+            if not raw_project or not raw_user or ":" in raw_project or ":" in raw_user:
+                return None
+            decoded_project = urllib.parse.unquote(raw_project)
+            decoded_user = urllib.parse.unquote(raw_user)
+            if scoped_user_project(decoded_project, decoded_user) != scoped_project:
+                return None
+            return decoded_project, decoded_user
+        if scoped_project.startswith(_USER_ONLY_PREFIX):
+            raw_user = scoped_project[len(_USER_ONLY_PREFIX):]
+            if not raw_user or ":" in raw_user:
+                return None
+            decoded_user = urllib.parse.unquote(raw_user)
+            if scoped_user_project(None, decoded_user) != scoped_project:
+                return None
+            return None, decoded_user
+    except ClaudeMemError:
+        return None
+    return None
+
+
 def validate_worker_url(base_url: str, *, allow_remote: bool = False) -> str:
     """Validate and normalize a Claude-Mem worker base URL (loopback by default)."""
-    if not isinstance(allow_remote, bool):
+    if type(allow_remote) is not bool:
         raise ClaudeMemError("allow_remote must be a boolean")
     if not isinstance(base_url, str) or not base_url or any(ord(ch) < 33 for ch in base_url):
         raise ClaudeMemError("worker URL must be a non-empty string without whitespace")
@@ -193,6 +251,7 @@ def extract_observation_ids(text: str) -> list[int]:
 
 
 def _filter_by_project(items: Any, project: str) -> list[dict[str, Any]]:
+    """Fail closed: keep only dict records carrying an exact matching ``project``."""
     if not isinstance(items, list):
         return []
     filtered: list[dict[str, Any]] = []
@@ -200,7 +259,7 @@ def _filter_by_project(items: Any, project: str) -> list[dict[str, Any]]:
         if not isinstance(item, dict):
             continue
         item_project = item.get("project")
-        if item_project is not None and item_project != project:
+        if not isinstance(item_project, str) or item_project != project:
             continue
         filtered.append(item)
     return filtered
@@ -721,12 +780,89 @@ def _observation_to_text(obs: Mapping[str, Any]) -> str:
     return ""
 
 
+def _verify_record_scope(
+    obs: Mapping[str, Any],
+    *,
+    expected_scoped_project: str,
+    expected_project: str | None,
+    require_explicit_user_id: bool = False,
+) -> tuple[str, str | None, str, dict[str, Any]] | None:
+    """Verify a returned worker observation carries unambiguous, non-conflicting scope.
+
+    Returns ``(verified_user_id, verified_project, verified_scoped_project, verified_metadata)``
+    derived strictly from the returned record, or ``None`` if scope is missing,
+    mismatched, malformed, or conflicting.
+    """
+    raw_scoped = obs.get("project")
+    if not isinstance(raw_scoped, str) or raw_scoped != expected_scoped_project:
+        return None
+    parsed = parse_scoped_user_project(raw_scoped)
+    if parsed is None:
+        return None
+    record_project, record_user_id = parsed
+    if record_project != expected_project:
+        return None
+
+    raw_meta = obs.get("metadata")
+    if raw_meta is not None and not isinstance(raw_meta, Mapping):
+        return None
+    obs_meta = dict(raw_meta) if isinstance(raw_meta, Mapping) else {}
+
+    explicit_users: list[str] = []
+    for container in (obs, obs_meta):
+        for key in ("user_id", "userId"):
+            if key in container:
+                val = container.get(key)
+                if not isinstance(val, str) or not val.strip():
+                    return None
+                explicit_users.append(val.strip())
+    if require_explicit_user_id and not explicit_users:
+        return None
+    for uid in explicit_users:
+        if uid != record_user_id:
+            return None
+
+    if "scoped_project" in obs_meta:
+        meta_scoped = obs_meta.get("scoped_project")
+        if not isinstance(meta_scoped, str) or meta_scoped != raw_scoped:
+            return None
+    if "project" in obs_meta:
+        meta_project = obs_meta.get("project")
+        if not isinstance(meta_project, str) or not meta_project.strip():
+            return None
+        allowed_meta_projects = {raw_scoped}
+        if record_project is not None:
+            allowed_meta_projects.add(record_project)
+        if meta_project != meta_project.strip() or meta_project not in allowed_meta_projects:
+            return None
+
+    verified_meta = dict(obs_meta)
+    verified_meta["user_id"] = record_user_id
+    verified_meta["scoped_project"] = raw_scoped
+    if record_project is not None:
+        verified_meta["project"] = record_project
+    verified_meta["attribution_source"] = (
+        "explicit_record" if explicit_users else "isolated_project_namespace"
+    )
+    if "id" in obs:
+        verified_meta.setdefault("observation_id", obs["id"])
+    return record_user_id, record_project, raw_scoped, verified_meta
+
+
 class ClaudeMemMemory:
     """LightAgent ``MemoryProtocol`` adapter backed by a local Claude-Mem worker.
 
+    User and project isolation is enforced across the entire ``MemoryProtocol``
+    path via a collision-free per-user ``project`` namespace
+    (``scoped_user_project(project, user_id)``). Returned records must carry a
+    verifiable matching namespace with no missing or conflicting attribution;
+    result ownership is never derived from caller arguments, and raw
+    observations/timeline payloads are omitted from ``retrieve()`` results.
+
     By default ``auto_save=False`` so ``LightAgent.run()`` will never silently
     issue ``POST /api/memory/save`` on every chat turn; callers persist durable
-    memories explicitly via ``save_memory(...)`` (or opt into ``auto_save=True``).
+    memories explicitly via ``save_memory(...)`` (or pass ``auto_save=True`` as
+    a real ``bool``).
     """
 
     def __init__(
@@ -738,59 +874,109 @@ class ClaudeMemMemory:
         token: str | None = None,
         allow_remote: bool = False,
         auto_save: bool = False,
-        include_timeline: bool = True,
+        require_explicit_user_id: bool = False,
         limit: int = 5,
     ) -> None:
+        if type(auto_save) is not bool:
+            raise ClaudeMemError("auto_save must be a boolean (True or False)")
+        if type(require_explicit_user_id) is not bool:
+            raise ClaudeMemError("require_explicit_user_id must be a boolean")
         self.project = validate_project(project) if project is not None else None
         self.client = client or ClaudeMemClient(
             base_url=base_url,
             token=token,
             allow_remote=allow_remote,
         )
-        self.auto_save = bool(auto_save)
-        self.include_timeline = bool(include_timeline)
-        self.limit = max(1, min(int(limit), 100))
+        self.auto_save = auto_save
+        self.require_explicit_user_id = require_explicit_user_id
+        if type(limit) is bool or not isinstance(limit, int) or limit <= 0:
+            raise ClaudeMemError("limit must be a positive integer")
+        self.limit = min(limit, 100)
 
-    def _resolve_project(self, user_id: Any) -> str:
+    def _resolve_scoped_project(self, user_id: Any) -> tuple[str, str]:
         clean_user = validate_project(user_id)
+        return clean_user, scoped_user_project(self.project, clean_user)
+
+    def _validate_write_metadata(
+        self,
+        metadata: Mapping[str, Any] | None,
+        *,
+        clean_user: str,
+        scoped_project: str,
+    ) -> dict[str, Any]:
+        if metadata is None:
+            merged: dict[str, Any] = {}
+        else:
+            if not isinstance(metadata, Mapping):
+                raise ClaudeMemError("metadata must be a mapping")
+            merged = dict(metadata)
+            for key in ("user_id", "userId"):
+                if key in merged:
+                    val = merged.get(key)
+                    if not isinstance(val, str) or val.strip() != clean_user:
+                        raise ClaudeMemError(
+                            f"conflicting or invalid ownership metadata for {key!r}"
+                        )
+            if "project" in merged:
+                val = merged.get("project")
+                allowed_projects = {scoped_project}
+                if self.project is not None:
+                    allowed_projects.add(self.project)
+                if not isinstance(val, str) or val.strip() not in allowed_projects:
+                    raise ClaudeMemError(
+                        "conflicting or invalid ownership metadata for 'project'"
+                    )
+            if "scoped_project" in merged:
+                val = merged.get("scoped_project")
+                if not isinstance(val, str) or val.strip() != scoped_project:
+                    raise ClaudeMemError(
+                        "conflicting or invalid ownership metadata for 'scoped_project'"
+                    )
+        merged["user_id"] = clean_user
+        merged["scoped_project"] = scoped_project
         if self.project is not None:
-            return self.project
-        return clean_user
+            merged["project"] = self.project
+        return merged
 
     def retrieve(self, query: str, user_id: str) -> dict[str, Any]:
-        """Retrieve scoped memories using 3-step progressive disclosure."""
-        clean_user = validate_project(user_id)
-        project = self._resolve_project(clean_user)
+        """Retrieve verifiably scoped memories for ``(self.project, user_id)``."""
+        _, scoped_project = self._resolve_scoped_project(user_id)
         recall = self.client.progressive_recall(
             query=query,
-            project=project,
+            project=scoped_project,
             limit=self.limit,
-            include_timeline=self.include_timeline,
+            include_timeline=False,
         )
         results: list[dict[str, Any]] = []
         for obs in recall.get("observations", []):
+            if not isinstance(obs, Mapping):
+                continue
+            verified = _verify_record_scope(
+                obs,
+                expected_scoped_project=scoped_project,
+                expected_project=self.project,
+                require_explicit_user_id=self.require_explicit_user_id,
+            )
+            if verified is None:
+                continue
+            record_user_id, record_project, record_scoped_project, verified_meta = verified
             text = _observation_to_text(obs)
             if not text:
                 continue
-            obs_meta = dict(obs.get("metadata")) if isinstance(obs.get("metadata"), dict) else {}
-            obs_meta.setdefault("user_id", clean_user)
-            obs_meta.setdefault("project", project)
-            if "id" in obs:
-                obs_meta.setdefault("observation_id", obs["id"])
-            results.append(
-                {
-                    "memory": text,
-                    "user_id": clean_user,
-                    "project": project,
-                    "metadata": obs_meta,
-                }
-            )
+            item: dict[str, Any] = {
+                "memory": text,
+                "user_id": record_user_id,
+                "scoped_project": record_scoped_project,
+                "metadata": verified_meta,
+            }
+            if record_project is not None:
+                item["project"] = record_project
+            results.append(item)
         return {
             "results": results,
-            "offline": recall.get("offline", False),
-            "project": project,
-            "timeline": recall.get("timeline"),
-            "observations": recall.get("observations", []),
+            "offline": bool(recall.get("offline", False)),
+            "project": self.project,
+            "scoped_project": scoped_project,
         }
 
     def store(
@@ -798,20 +984,29 @@ class ClaudeMemMemory:
         data: str,
         user_id: str,
         *,
-        metadata: dict[str, Any] | None = None,
+        metadata: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """``MemoryProtocol.store`` hook; skips network save unless ``auto_save=True``."""
-        clean_user = validate_project(user_id)
-        project = self._resolve_project(clean_user)
-        if not self.auto_save:
+        """``MemoryProtocol.store`` hook; skips network save unless ``auto_save is True``."""
+        clean_user, scoped_project = self._resolve_scoped_project(user_id)
+        validated_metadata = self._validate_write_metadata(
+            metadata,
+            clean_user=clean_user,
+            scoped_project=scoped_project,
+        )
+        if type(self.auto_save) is not bool or self.auto_save is not True:
             return {
                 "stored": False,
                 "skipped": True,
                 "reason": "auto_save_disabled",
-                "project": project,
+                "project": self.project,
+                "scoped_project": scoped_project,
                 "user_id": clean_user,
             }
-        return self.save_memory(text=data, user_id=clean_user, metadata=metadata)
+        return self.save_memory(
+            text=data,
+            user_id=clean_user,
+            metadata=validated_metadata,
+        )
 
     def save_memory(
         self,
@@ -822,16 +1017,18 @@ class ClaudeMemMemory:
         metadata: Mapping[str, Any] | None = None,
         cwd: str | None = None,
     ) -> dict[str, Any]:
-        """Explicitly persist a durable memory to Claude-Mem after redaction."""
-        clean_user = validate_project(user_id)
-        project = self._resolve_project(clean_user)
-        merged_metadata: dict[str, Any] = dict(metadata) if metadata else {}
-        merged_metadata.setdefault("user_id", clean_user)
+        """Explicitly persist a durable memory to the user's isolated namespace."""
+        clean_user, scoped_project = self._resolve_scoped_project(user_id)
+        validated_metadata = self._validate_write_metadata(
+            metadata,
+            clean_user=clean_user,
+            scoped_project=scoped_project,
+        )
         return self.client.save_memory(
             text=text,
-            project=project,
+            project=scoped_project,
             title=title,
-            metadata=merged_metadata,
+            metadata=validated_metadata,
             cwd=cwd,
         )
 
@@ -844,10 +1041,13 @@ __all__ = [
     "DEFAULT_WORKER_URL",
     "HOSTED_MCP_URL",
     "PINNED_STDIO_MCP",
+    "SUPPORTED_WORKER_VERSION",
     "USER_AGENT",
     "extract_observation_ids",
+    "parse_scoped_user_project",
     "redact_recursive",
     "redact_sensitive_text",
+    "scoped_user_project",
     "validate_project",
     "validate_worker_url",
 ]
