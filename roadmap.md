@@ -1,6 +1,6 @@
 # LightAgent Roadmap
 
-Last updated: 2026-11-15
+Last updated: 2026-12-28
 
 LightAgent should continue to evolve as a lightweight, low-dependency agent
 framework rather than a broad replacement for LangChain, LangGraph, CrewAI, or
@@ -10,7 +10,7 @@ The product direction remains:
 
 **Lightweight core + event-sourced Sessions + composable capability Providers +
 reliable tool execution + unified Policy + safe memory + deterministic
-workflows + persistent research + pluggable Agent backends + OpenAI-compatible
+workflows + optional LightResearch + pluggable Agent backends + OpenAI-compatible
 model ecosystem.**
 
 ## Current Status
@@ -84,12 +84,6 @@ model ecosystem.**
   optional Memcode adapter. Release acceptance covers 365 passing tests, one
   explicitly opt-in backend test, and Python 3.10-3.13 CI.
 
-### In Development
-
-- **v1.0.0**: the former v0.13.0 scope is now the v1.0.0 release target.
-  See the [development plan](docs/lightagent_v100_development_plan.zh-CN.md)
-  and [validation record](docs/v100_validation.zh-CN.md) for remaining gates.
-
 - **v0.12.0**: P0–P4 implemented in source: bounded native/Codex execution,
   single-host persistent service, verified research DAGs, durable interaction,
   independent chat, reference panel, immutable versions and bounded recursive
@@ -99,8 +93,6 @@ model ecosystem.**
   [usage guide](docs/persistent_research.zh-CN.md) and
   [validation report](docs/v012_validation.zh-CN.md).
 
-### Current Feature Release
-
 - **v0.11.0 (released 2026-10-01)**: Dynamic DAG Multi-Agent and Unified Security Context.
   Adds an opt-in `LightDAG` layer for persistent task graphs, runtime
   decomposition, bounded concurrent workers, verified artifacts, and restart
@@ -109,6 +101,21 @@ model ecosystem.**
   [LightDAG v0.11.0 development plan (Chinese)](docs/lightdag_v011_development_plan.zh-CN.md).
   The release retains the single-host scope and does not include built-in code
   sandboxing or distributed worker coordination.
+
+### Current Feature Release
+
+- **[v1.0.0](https://github.com/wanxingai/LightAgent/releases/tag/v1.0.0)**
+  (released 2026-11-15): general execution kernel, durable Jobs, optional
+  backends and integrations. Research workflows live in LightResearch;
+  product UI and deployment environments belong to LightWorker. See the
+  [development plan](docs/lightagent_v100_development_plan.zh-CN.md) and
+  [historical validation record](docs/v100_validation.zh-CN.md).
+
+### In Development
+
+- **[v1.0.1](#v101-runtime-reliability-and-compatibility)**: stabilize
+  streaming usage, backend diagnostics and compatibility without adding
+  required dependencies. This is a patch release, not a new runtime API.
 
 ### Completed Milestone Details
 
@@ -187,7 +194,7 @@ P1 security validation work:
 
 P2 issues:
 
-- **#102 Optional MemCode memory integration**: accept a focused,
+- **#140 Optional Supermemory integration**: review a focused,
   provider-owned adapter only if it remains outside core dependencies, fails
   closed on missing identity/scope, preserves MemoryPolicy metadata, supports
   retention and deletion, and includes credential-free fake-client tests.
@@ -214,9 +221,9 @@ Not planned for the core repository:
 
 ## Near-Term Version Plan
 
-This section records the planned direction for the next several LightAgent
-versions after `v0.9.7`. Exact scope can still change as issues, pull requests,
-and user feedback evolve, but the intended product direction is:
+This section records historical milestones and planned work. For the next
+patch, see [v1.0.1](#v101-runtime-reliability-and-compatibility). The
+intended product direction is:
 
 **event-sourced runtime + composable capability providers + unified policy +
 long-task control + recoverable context + stable APIs.**
@@ -1135,7 +1142,7 @@ LightAgent retains its own durable control and execution-policy contracts.
 
 ### v1.0.0: General Execution Kernel And Boundary Stabilization
 
-Status: in development as `1.0.0`; not released. The former v0.13.0 scope was
+Status: released as `1.0.0` on 2026-11-15. The former v0.13.0 scope was
 renamed to v1.0.0. The first extraction and
 execution-contract slice, Runtime Job/Subagent adapters, and frozen-v0.12 local
 history migration/rollback rehearsal are implemented. See the [development plan](docs/lightagent_v100_development_plan.zh-CN.md)
@@ -1203,18 +1210,16 @@ and [durable execution guide](docs/durable_execution.zh-CN.md) for exact boundar
 - Skills ship with the base package, including PyYAML. Existing imports and
   automatic discovery are unchanged. No separate Skills extra is needed;
   `all` includes Skills through the base dependencies.
-- CI now shares the full verifier, uploads evidence on success/failure and
-  offers an opt-in 15-minute soak. These changes are local, not proof of remote
-  GitHub Actions passing. Existing memory-promotion UTC deprecation warnings
-  remain non-blocking follow-up work; serialized timestamp compatibility must
-  be preserved when replacing the deprecated calls.
+- CI shares the core verifier, uploads evidence on success/failure and
+  offers an opt-in 15-minute soak. Historical local runs above are distinct
+  from the post-release main CI baseline below.
 - The same snapshot passes a bounded 900.483-second offline soak: 310 rounds,
   1,240 completed tasks, 15 real process-death reconciliations and 15 supervisor
   restarts, with no duplicate effects/budget charges or OOM. Warm RSS growth
   is 4.289 MiB; final threads/FDs settle to 1/4. This uses a deterministic
   backend, not real-model billing, peak-throughput or 24-hour production proof.
 - Remaining gates include production-scale migration, deployment-specific remote
-  MCP service/identity validation, actual remote supported-Python/MCP CI and
+  MCP service/identity validation and
   deployment-specific longer/larger live-service load validation.
   Optional adapters do not silently replace the default Worker product runtime.
 
@@ -1267,6 +1272,69 @@ Release gates:
   gateway SDKs, or Web frameworks.
 - The v0.9.x-to-v1.0 migration guide and compatibility suite are complete.
 
+### v1.0.1: Runtime Reliability And Compatibility
+
+Status: in development on `develop-v1.0.1`. Keep `agent.run("hello")`,
+`agent.run(query, stream=True, user_id=user_id)`, Hooks, Tools, Memory,
+Swarm, Flow, DAG and historical Session formats compatible.
+
+**Already on main, after the v1.0.0 tag**: literal RAG queries with FTS5
+and LIKE fallback (#124), cancellation isolation for reused Subagent Jobs
+(#136), empty error handling for LightFlow (#138) and evaluation (#135),
+and UTF-8 logs (#139). The four most recent fixes together passed 646 core
+tests locally (7 opt-in skips, 2 deselected). [Main CI at 8121299](https://github.com/wanxingai/LightAgent/actions/runs/52255800300)
+passed all seven regular jobs. This is a baseline, not v1.0.1 acceptance.
+
+**Maintainer work**
+
+- P0: keep #100 in private advisory review and #39 open for isolated,
+  pinned Mem0 Graph acceptance. Track real-backend evidence separately
+  from offline tests. Extend offline identity and Provider lifecycle checks.
+- P1: collect the final streaming usage report once per model call, even
+  after the finish chunk. Reconcile multi-round totals, request traces,
+  Session events and budgets. Preserve missing usage as unknown, not a
+  billing claim. Keep raw Codex usage and normalize only for summaries.
+- P1: improve Codex CLI diagnostics and test version checks, cancellation,
+  timeout, cleanup and resume failures. Keep the tested protocol boundary.
+- P1: remove deprecated UTC calls without changing saved timestamps; check
+  Unicode logging and path handling. Keep Skills in the base install.
+
+**Waiting for upstream revisions**: review the original PRs after the
+authors respond. Do not duplicate their patches or count them as shipped.
+
+| Priority | PR | Acceptance before inclusion |
+| --- | --- | --- |
+| P0 | #137 | Reject stale or divergent JSONL history, compact the latest copy and preserve subsequent control events. |
+| P0 | #143 | Reassemble interleaved tool calls by index and ID; no dispatch after finish; close hooks once. |
+| P1 | #134 | Normalize provider messages at both boundaries; reject malformed history and close failures once. |
+| P1 | #141 | Preserve counter compatibility for missing, null, zero and empty usage fields. |
+| P2 | #142 | Require verifiable user/project isolation and explicit writes for the optional Claude-Mem adapter. |
+
+**Release checks**: rerun the core suite including new regressions, Python
+3.10-3.13 and MCP 1.12.4/1.30.0/2.3.0 CI, installed wheels (base, selected
+extras and all), and the manual 15-minute soak. Record optional live Codex,
+Mem0 Graph and Worker runs separately, including skips and remaining risks.
+Review unresolved P0 items before tagging. No product UI or vendor SDK in core.
+
+**Local progress (2026-12-28)**: the first patch covers [stream accounting](docs/tracing.md#streaming-usage-v101),
+[Codex diagnostics and launch deadlines](docs/workspace_execution.zh-CN.md),
+[strict memory attribution](docs/memory_security.md) and UTC promotion timestamps.
+The [local acceptance record](docs/v101_validation.zh-CN.md) covers 16
+installed profiles, identical wheels rebuilt from source, and 674 passed,
+7 skipped and 2 deselected per Python 3.10-3.13 environment after adding
+Provider isolation and cleanup tests. MCP 1.12.4, 1.30.0, 2.3.0 and 2.4.1
+passed targeted compatibility checks. A separate real Codex CLI 0.160.0
+workspace, cancellation and resume test passed. The 900.999-second local
+soak completed 1,788 tasks with 15 crash reconciliations and 15 restarts.
+These are local macOS results, not remote CI, a locked Linux container
+matrix, live Mem0 Graph acceptance or clearance of #39 or #100.
+
+### v1.0.2: Engineering And Observability (Proposed)
+
+Provide Provider templates and contract tests, an optional OpenTelemetry
+exporter, a coverage baseline before thresholds, reproducible performance
+benchmarks, and release signing, publishing and rollback checks.
+
 ### v1.1.0: Enterprise Integration
 
 Goal: make LightAgent easier to embed into internal systems after the runtime
@@ -1281,6 +1349,11 @@ Planned work:
   inference, and private gateways.
 - Add enterprise examples without placing business workflows or hosted user
   interfaces in the core package.
+
+### v1.2.0: Cross-System Collaboration (Proposed)
+
+Evaluate agent interoperability protocols, remote agent adapters and
+cross-service task coordination without a required hosted control plane.
 
 ### Unified v0.10.0 Quality Gates
 
@@ -1309,8 +1382,11 @@ Suggested release cadence:
 | v0.10.2 | LightFlow runtime hardening | After v0.10.1 |
 | v0.11.0 | Dynamic DAG Multi-Agent and unified security context | After v0.10.2; gated by the development plan |
 | v0.12.0 | Native Shell/editor, optional Codex, persistent research, and versioned improvement | Gated by the development plan |
-| v1.0.0 | General execution kernel, supply-chain and recovery hardening, API stabilization | After release gates |
+| v1.0.0 | General execution kernel, supply-chain and recovery hardening, API stabilization | Released |
+| v1.0.1 | Runtime reliability and compatibility | In development |
+| v1.0.2 | Engineering and observability | Proposed |
 | v1.1.0 | Optional enterprise integration | Post-v1.0 feedback-driven |
+| v1.2.0 | Cross-system collaboration | Proposed |
 
 ## Reference Directions From Other Agent Frameworks
 
@@ -1689,9 +1765,8 @@ Runtime** release with six ordered internal milestones:
 5. Subagents, background Jobs, and Workflow/Agent Loop unification.
 6. Standardized Memory, Skills, MCP, Retrieval, and RAG Providers.
 
-The detailed scope and release gates are maintained in the Near-Term Version
-Plan. v1.0 is deferred until the complete v0.10.0 runtime has passed its
-compatibility, replay, recovery, security, and stabilization gates.
+The Near-Term Version Plan records the original scope and release gates.
+For the shipped execution kernel, see the [v1.0.0 release](https://github.com/wanxingai/LightAgent/releases/tag/v1.0.0).
 
 ## Longer-Term Directions
 
@@ -1743,92 +1818,10 @@ compatibility, replay, recovery, security, and stabilization gates.
 - Provide compatibility adapters so current guardrail and memory policy users
   can migrate gradually.
 
-## Recommended Priority
-
-### Immediate P0
-
-- Complete the #100 Python Executor security assessment through a private
-  GitHub Security Advisory, and avoid naming affected or fully patched
-  versions until the report is reproduced and the boundary is verified.
-
-### Next P1
-
-- Continue #39 shared Graph Memory validation as an independent security gate,
-  including the opt-in matrix against the exact Mem0 Graph version and storage
-  configuration used in production-like deployments.
-- Preserve the released v0.11.0 `SecurityContext`, capability-gating, and
-  persistent LightDAG contracts while implementing the v0.12.0 backend and
-  durable-service milestones.
-- Keep `agent.run("hello")`, `stream=True`, existing Tools, Hooks, Memory,
-  LightSwarm, and LightFlow compatibility behavior stable.
-
-### P2
-
-- Add Provider contract tests for identity, policy, approval, sandbox,
-  credential, network, and cleanup behavior.
-- Evaluate #102 as an optional MemCode adapter without adding a required core
-  dependency or bypassing MemoryPolicy and memory lifecycle hooks.
-- Keep external Provider examples focused, optional, credential-free in CI,
-  and outside the required core dependency set.
-
-### P3
-
-- Validate deployments of the implemented v0.12.0 research loop, durable
-  interaction, reference panel, version adoption/rollback, and bounded recursive
-  improvement example under application-specific workload and isolation policies. Retain execution-critical
-  provenance, namespace, egress, and supply-chain controls throughout.
-- Extend recovery, Session integrity, signature verification, adversarial
-  security, and resource-exhaustion coverage in v1.0.0. Atomic Inbox claims and
-  persistent Job recovery are v0.12.0 prerequisites, not deferred features.
-- Keep the reference panel optional and distributed coordination and hosted
-  services outside the required core package.
-
 ## Next Development Recommendation
 
-After the v0.11.0 release, **v0.12.0 Persistent Agents And Automated Research**
-is implemented in source and awaits publication. Use the
-[v0.12.0 development plan](docs/lightagent_v012_development_plan.zh-CN.md): start
-with the native model/tool loop, `shell` and `edit_file`, a goal, and a workspace;
-offer `backend="codex"` as an alternative using the same persistent task and
-research contracts. Build the durable service before adding research cycles,
-user interaction, and evaluated version improvements. The entry point requires
-neither a Codex installation path nor a separate data provider or prebuilt
-workspace index. Workspace documentation and existing acquisition scripts
-define the research environment; specialized retrieval remains opt-in.
-
-The v0.11.0 [development plan](docs/lightdag_v011_development_plan.zh-CN.md)
-remains the acceptance reference for the shipped DAG layer. Its single-host
-concurrency, verification, recovery, and security contracts remain in force.
-Trusted-data and supply-chain work supports the v0.12.0 scope; the current
-v1.0.0 candidate extends integrity and adversarial validation. This roadmap
-does not announce a release.
-
-Reasoning:
-
-- The Python Executor report is a direct security boundary concern and must be
-  resolved before adding more execution capabilities or declaring v1.0 ready.
-- The model must be able to propose a capability call, but it must not be able
-  to grant itself permission or alter approval, sandbox, credential, or network
-  policy.
-- Timeout, cancellation, retry, and fallback semantics must not create hidden
-  duplicate side effects in long-running workflows.
-- Security decisions need durable identity, policy version, approval binding,
-  provenance, and audit records so they remain verifiable after restart.
-- The staged plan through v1.0.0 keeps the lightweight core while making
-  security and recovery contracts independently reviewable and testable.
-- Optional stores and Providers preserve the lightweight core and let
-  LightWorker or other products supply Browser, Docker, WebUI, and business
-  workflow implementations.
-
-First v0.10.1 implementation slice (released):
-
-1. Reproduce #100 in an isolated environment without adding exploit payloads
-   to the public test suite, and document the verified boundary privately.
-2. Make arbitrary Python execution opt-in and require a real SandboxProvider;
-   provide a strict safe-expression path for basic calculations.
-3. Add unified capability and approval checks with canonical argument hashes,
-   expiry, one-time use, and policy-version binding.
-4. Add centralized SecretRef resolution and redaction before persistence,
-   tracing, logging, streaming, and child-agent propagation.
-5. Add Session append conflict detection, resource ceilings, and security
-   regression tests across Python 3.10-3.13.
+Start with the independent [v1.0.1 work](#v101-runtime-reliability-and-compatibility).
+Keep authorization, audit, recovery and idempotency intact when changing
+streaming or backend behavior. A timeout or retry must not silently repeat
+side effects. Recheck the combined code after each accepted upstream change.
+Defer new enterprise and remote execution features until the patch line is stable.

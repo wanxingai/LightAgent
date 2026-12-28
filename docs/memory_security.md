@@ -161,7 +161,12 @@ agent = LightAgent(
 memory items include `user_id` or `metadata.user_id`, LightAgent filters out
 items that do not match the current scoped user. Set
 `allow_unattributed_results=False` when the backend can provide provenance for
-all memory records.
+all memory records. Starting with v1.0.1, this strict mode checks every
+`user_id` and `userId` supplied on the result and its metadata. At least
+one must be present, and each must match the raw or scoped user ID.
+Missing, blank or contradictory attribution is rejected. Adapters must
+still enforce tenant separation at the backend; matching labels alone
+cannot establish ownership.
 
 With tracing enabled, `memory_retrieve_filter` records total, allowed, and
 blocked result counts without including raw memory values.

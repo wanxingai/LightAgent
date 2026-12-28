@@ -18,7 +18,7 @@ import time
 import traceback
 from copy import copy, deepcopy
 from contextlib import ExitStack
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import List, Dict, Any, Callable, Union, Optional, Generator, AsyncGenerator, Protocol, TypeVar, Coroutine
 from uuid import uuid4
 
@@ -907,7 +907,8 @@ class LightAgent:
                     return self._stream_as_events(stream_result, traceid)
                 return stream_result
             return self._format_run_result(error_msg, result_format, traceid, error_msg)
-        self._complete_model_request(response=response)
+        if not stream:
+            self._complete_model_request(response=response)
 
         result = self._core_run_logic(response, stream, max_retry, effective_max_tool_iterations)
         if stream:
@@ -1451,7 +1452,6 @@ class LightAgent:
                 self.runtime.budget.consume(tokens=int(usage.get("total_tokens", 0)))
             except BudgetExceeded as exceeded:
                 self._budget_error = format_error_code("LA-BUDGET", str(exceeded))
-        self._last_model_trace_event = event
         self._pending_model_trace_event = None
         self._pending_model_started_at = None
 
@@ -2071,7 +2071,7 @@ class LightAgent:
             "promotion_status": "promoted",
             "promotion_decision": decision.action,
             "injectable": True,
-            "promoted_at": datetime.utcnow().isoformat() + "Z",
+            "promoted_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
         })
         promoted = candidate.with_updates(
             data=str(promoted_data),
@@ -2398,9 +2398,36 @@ class LightAgent:
         self._finish_run(success=False, error="max_retry_reached", stage="max_retry")
         return "Failed to generate a valid response."
 
+    def _close_stream_response(self, response):
+        close = getattr(response, "close", None)
+        if callable(close):
+            try:
+                close()
+            except Exception as exc:
+                self.log("WARNING", "stream_close_failed", {"error_type": type(exc).__name__})
+
+    def _complete_stream_request(self, response, chunks, chunk):
+        # Some providers report usage on the response, others on the final
+        # choice or one following choices=[] chunk. These are not additive.
+        report = response
+        if getattr(chunk, "usage", None) is not None:
+            report = chunk
+        elif chunk.choices:
+            try:
+                trailer = next(chunks, None)
+            except Exception as exc:
+                # The answer already finished. A missing accounting trailer
+                # must not cause a retry of a tool or a completed request.
+                self.log("WARNING", "stream_usage_unavailable", {"error_type": type(exc).__name__})
+            else:
+                if not getattr(trailer, "choices", None) and getattr(trailer, "usage", None) is not None:
+                    report = trailer
+        self._close_stream_response(response)
+        self._complete_model_request(response=report)
+
     def _run_stream_logic(self, response, max_retry, max_tool_iterations) -> Generator[str, None, None]:
         """流式处理逻辑"""
-        for _ in range(max_retry):
+        for attempt in range(max_retry):
             try:
                 tool_iterations = 0
                 # 处理当前响应（可能包含多轮工具调用）
@@ -2411,11 +2438,9 @@ class LightAgent:
                     tool_calls = []  # 用于存储所有工具调用的信息
                     tool_responses = []  # 用于存储所有工具调用的结果
                     finish_called = False  # 标记是否调用了finish工具
-                    last_chunk = None
-
-                    for chunk in response:
+                    chunks = iter(response)
+                    for chunk in chunks:
                         yield chunk  # 流式返回内容
-                        last_chunk = chunk
                         reasoning_content = ""
                         content = ""
                         choice = ""
@@ -2466,31 +2491,14 @@ class LightAgent:
                                 "traceback": traceback.format_exc()
                             })
 
-                        # 循环结束后，检查最后一个chunk是否有usage
-                        # if last_chunk and hasattr(last_chunk, 'usage') and last_chunk.usage:
-                        #     print(f"Token使用情况: {last_chunk.usage}")
-                        #     # 可以访问具体字段
-                        #     print(f"提示tokens: {last_chunk.usage.prompt_tokens}")
-                        #     print(f"生成tokens: {last_chunk.usage.completion_tokens}")
-                        #     print(f"总tokens: {last_chunk.usage.total_tokens}")
-
-                        # 如果流式输出结束
-                        finish_reason = chunk.choices[0].finish_reason if chunk.choices else None
-                        # if finish_reason == "stop" and not any(tc["name"] for tc in tool_calls):
-                        #     self.log("INFO", "stream_response", {"output": output})
-                        #     return  # 结束生成器
-                        # 判断是否到达流式响应的末尾：
-                        # - 有 finish_reason（非空）
-                        # - 或者 choices 为空且 chunk 包含 usage 信息（API 最后一种 chunk 的特征）
+                        finish_reason = choice.finish_reason if choice else None
                         if finish_reason is not None or (
-                                not chunk.choices and hasattr(chunk, 'usage') and chunk.usage is not None):
-                            # 可以在这里记录 token 使用情况（如果有）
-                            if hasattr(chunk, 'usage') and chunk.usage:
-                                self._accumulate_usage(chunk.usage)
-                                latest_event = getattr(self, "_last_model_trace_event", None)
-                                if latest_event is not None:
-                                    latest_event.data["usage"] = normalize_usage(chunk.usage)
-                                self.log("INFO", "token_usage", {"usage": chunk.usage})
+                                not choice and getattr(chunk, "usage", None) is not None):
+                            self._complete_stream_request(response, chunks, chunk)
+                            if self._budget_error:
+                                self._finish_run(success=False, error=self._budget_error, stage="budget")
+                                yield self._budget_error
+                                return
 
                             # 如果没有任何工具调用，说明整个响应结束，可以直接退出生成器
                             if not any(tc["name"] for tc in tool_calls):  # tool_calls 是之前收集的工具调用列表
@@ -2741,9 +2749,20 @@ class LightAgent:
                                 self._finish_run(success=False, error=error_msg, stage="model_request")
                                 yield error_msg
                                 return
-                            self._complete_model_request(response=response)
                             break
+                    else:
+                        raise RuntimeError("Model stream ended before a terminal chunk")
+            except GeneratorExit as exc:
+                if self._pending_model_started_at is not None:
+                    self._close_stream_response(response)
+                    self._complete_model_request(error=exc)
+                if not self._session_turn_finished:
+                    self._finish_run(success=False, error="stream_closed", stage="stream")
+                raise
             except Exception as e:
+                if self._pending_model_started_at is not None and attempt == max_retry - 1:
+                    self._close_stream_response(response)
+                    self._complete_model_request(error=e)
                 self._retry_count = int(getattr(self, "_retry_count", 0)) + 1
                 self.log("WARNING", "retry", {"error": str(e)})
                 self._record_trace("error", {"stage": "stream_retry", "error": str(e)})

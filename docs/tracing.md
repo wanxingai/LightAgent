@@ -50,6 +50,31 @@ include request indexes and provider-call latency. Tool result events include
 execution latency. `run_end` includes total duration, request/tool counts,
 retry count, and normalized usage when the provider returns it.
 
+### Streaming Usage (v1.0.1)
+
+For a compatible Chat Completions endpoint, opt in to a final usage report:
+
+```python
+for chunk in agent.run("Hello", stream=True, trace=True,
+                       metadata={"stream_options": {"include_usage": True}}):
+    if chunk.choices:
+        print(chunk.choices[0].delta.content or "", end="")
+
+print(agent.summarize_trace().usage)
+```
+
+LightAgent does not add this option by default. Consume the stream fully.
+Each model request is accounted for once, including tool rounds. Usage on
+the finish chunk or the immediately following empty-choices trailer is
+recorded in the model trace, Session and token budget. A trailer read after
+the finish chunk does not add a content event. Streaming request latency
+includes consumption time. A budget rejection stops subsequent dispatch;
+it cannot undo tokens already generated.
+
+Only reported counts are accumulated. A zero in a summary may mean the
+provider omitted usage. Check each `model_request` event for a `usage`
+field before treating a total as complete; do not add the run total again.
+
 ### Summaries And Exporters
 
 Use the built-in aggregation API without changing the raw event format:
