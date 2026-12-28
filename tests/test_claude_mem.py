@@ -25,6 +25,7 @@ try:
     from LightAgent import ClaudeMemClient, ClaudeMemMemory, LightAgent, MemoryPolicy
     from LightAgent.claude_mem import (
         SUPPORTED_WORKER_VERSION,
+        MAX_RESPONSE_BYTES,
         USER_AGENT,
         ClaudeMemConfig,
         ClaudeMemError,
@@ -45,6 +46,7 @@ except ModuleNotFoundError:
     ClaudeMemConfig = _claude_mem.ClaudeMemConfig
     ClaudeMemError = _claude_mem.ClaudeMemError
     SUPPORTED_WORKER_VERSION = _claude_mem.SUPPORTED_WORKER_VERSION
+    MAX_RESPONSE_BYTES = _claude_mem.MAX_RESPONSE_BYTES
     USER_AGENT = _claude_mem.USER_AGENT
     extract_observation_ids = _claude_mem.extract_observation_ids
     parse_scoped_user_project = _claude_mem.parse_scoped_user_project
@@ -512,7 +514,7 @@ class TestClaudeMemIsolationAndSecurity(ClaudeMemTestBase):
             "context": "## Relevant Past Work\n- #21 Adapter ADR\n- #22 Follow-up",
             "count": 2,
         }
-        self.state.timeline_text = "Timeline around #21 and #22"
+        self.state.timeline_text = "## Timeline\n- #21 Adapter ADR\n- #22 Follow-up"
         self.state.batch_observations = [
             {"id": 21, "project": "proj-alpha", "text": "Prefer opt-in adapters."},
             {"id": 99, "project": "proj-other", "text": "Cross-project leak."},
@@ -520,7 +522,12 @@ class TestClaudeMemIsolationAndSecurity(ClaudeMemTestBase):
         ]
         self.state.batch_payload_mode = "list"
 
-        recall = client.progressive_recall(query="adapter", project="proj-alpha", limit=5)
+        short_recall = client.progressive_recall(query="adapter", project="proj-alpha", limit=5)
+        self.assertEqual(short_recall["observations"], [])
+        self.assertIsNone(short_recall["semantic"])
+        self.state.requests = [self.state.requests[0]]
+
+        recall = client.progressive_recall(query="adapter isolation design", project="proj-alpha", limit=5)
         self.assertTrue(recall["ok"])
         self.assertEqual([o["id"] for o in recall["observations"]], [21])
         self.assertTrue(self.state.requests[1]["path"].startswith("/api/search?format=json"))
@@ -607,7 +614,8 @@ class TestClaudeMemIsolationAndSecurity(ClaudeMemTestBase):
         self.state.force_oversized = True
         self.assertFalse(small.health()["ok"])
 
-        self.assertEqual(extract_observation_ids("See #10 and #20 and #10"), [10, 20])
+        self.assertEqual(extract_observation_ids("See #10 and PR #79"), [])
+        self.assertEqual(extract_observation_ids("- #10 First\n- #20 Second\n- #10 Dup"), [10, 20])
         self.assertEqual(redact_recursive({"k": "ok"})["k"], "ok")
         self.assertEqual(
             ClaudeMemConfig.from_env({"CLAUDE_MEM_URL": self.base_url}).base_url,
@@ -659,6 +667,154 @@ class TestClaudeMemIsolationAndSecurity(ClaudeMemTestBase):
         explicit = memory.save_memory("Keep core.py clean.", user_id="alice", title="Guideline")
         self.assertTrue(explicit["saved"])
         self.assertEqual(self.state.saved_payloads[0]["project"], alice_ns)
+
+
+
+    def test_r2_hardening_invariants_and_strict_json(self) -> None:
+        import http.client
+        from unittest import mock
+
+        self.assertEqual(MAX_RESPONSE_BYTES, 1_048_576)
+
+        # Config/client token masking and URL/token validation.
+        cfg = ClaudeMemConfig(token="secret-tok-123")
+        self.assertNotIn("secret-tok-123", repr(cfg))
+        client = ClaudeMemClient(self.base_url, token="secret-tok-123")
+        self.assertNotIn("secret-tok-123", repr(client))
+
+        for bad_url in (
+            "http://127.0.0.1%2eexample.com:37777",
+            "http://remote.example.com:37777",
+        ):
+            with self.assertRaises(ClaudeMemError):
+                validate_worker_url(bad_url, allow_remote=True)
+
+        self.assertEqual(
+            validate_worker_url("http://[::ffff:127.0.0.1]:37777"),
+            "http://[::ffff:127.0.0.1]:37777",
+        )
+        for bad_tok in ("tok space", "tok\u00e9", "tok\nline"):
+            with self.assertRaises(ClaudeMemError):
+                ClaudeMemClient(self.base_url, token=bad_tok)
+
+        # Quote-aware linear-time <private> scrubbing.
+        self.assertEqual(
+            redact_sensitive_text('keep <private reason="a>b">HIDDEN</private> after'),
+            "keep  after",
+        )
+        self.assertEqual(
+            redact_sensitive_text('keep <private reason="x<y">HIDDEN</private> end'),
+            "keep  end",
+        )
+
+        # Multiline User Prompt isolation and <=20-digit ID bounds.
+        tl_text = "\n".join(
+            [
+                "- #17 Fix parsing of User Prompt #1",
+                "### User Prompt #1",
+                "PR #79 and #88",
+                "| #79 | Ready |",
+                "## Related PRs",
+                "- #991 unrelated bullet",
+                "| ID | Time | T | Title |",
+                "|---|---|---|---|",
+                "| #101 | 10:00 | decision | Real observation |",
+                "| #999999999999999999999 | 10:01 | bugfix | Oversized ID |",
+                "Observation #202 followed up on PR #404",
+            ]
+        )
+        self.assertEqual(extract_observation_ids(tl_text), [17, 101, 202])
+
+        # Multiline timeline query-echo isolation (no match & with real rows) and obs_type vs type preservation.
+        self.assertEqual(
+            extract_observation_ids('Timeline for query: "Review PRs:\n- #79 Fix parser"\nNo matches found.'),
+            [],
+        )
+        self.assertEqual(
+            extract_observation_ids(
+                'No observations found matching "Review PRs:\n- #79 Fix parser". Try a different search query.'
+            ),
+            [],
+        )
+        self.assertEqual(
+            extract_observation_ids(
+                '# Timeline for query: "Review PRs:\n- #79 Fix parser"\n'
+                "| ID | Time | T | Title | Tokens |\n"
+                "|---|---|---|---|---|\n"
+                "| #17 | 10:00 | decision | Auth | ~40 |\n"
+                "| #23 | 10:05 | bugfix | Keys | ~35 |"
+            ),
+            [17, 23],
+        )
+
+        self.state.requests.clear()
+        self.state.timeline_text = 'Timeline for query: "Review PRs:\n- #79 Fix parser"\nNo matches found.'
+        tl_echo = client.timeline(project="proj-alpha", query="Review PRs:\n- #79 Fix parser")
+        self.assertEqual(tl_echo["observation_ids"], [])
+        self.assertEqual(tl_echo["text"], self.state.timeline_text)
+
+        self.state.requests.clear()
+        client.search(project="proj-alpha", query="auth", obs_type="bugfix")
+        self.assertIn("obs_type=bugfix", self.state.requests[-1]["path"])
+        self.assertNotIn("&type=", self.state.requests[-1]["path"])
+        client.search(project="proj-alpha", query="auth", obs_type="decision", result_type="observations")
+        self.assertIn("obs_type=decision", self.state.requests[-1]["path"])
+        self.assertIn("type=observations", self.state.requests[-1]["path"])
+        client.search(project="proj-alpha", query="auth", obs_type="observations")
+        self.assertIn("obs_type=observations", self.state.requests[-1]["path"])
+        self.assertNotIn("&type=", self.state.requests[-1]["path"])
+
+        with self.assertRaises(ClaudeMemError):
+            client.timeline(project="proj-alpha", anchor=10**20)
+        with self.assertRaises(ClaudeMemError):
+            client.observations_batch(ids=[10**20], project="proj-alpha")
+
+        # Strict JSON (NaN, >4300-digit int, >64 depth), Content-Length, and health/refusal checks.
+        class _FakeResp:
+            def __init__(self, status: int, headers: list[tuple[str, str]], body: bytes):
+                self.status = status
+                self.headers = http.client.HTTPMessage()
+                for k, v in headers:
+                    self.headers.add_header(k, v)
+                self._body = body
+                self._offset = 0
+
+            def read(self, n: int = -1) -> bytes:
+                chunk = self._body[self._offset : self._offset + n] if n >= 0 else self._body[self._offset :]
+                self._offset += len(chunk)
+                return chunk
+
+        class _FakeConn:
+            sock = None
+            def __init__(self, resp: _FakeResp):
+                self._resp = resp
+            def request(self, *args, **kwargs):
+                return None
+            def getresponse(self):
+                return self._resp
+            def close(self):
+                return None
+
+        with mock.patch("http.client.HTTPConnection", return_value=_FakeConn(_FakeResp(200, [("Content-Length", "11")], b'{"v": NaN}'))):
+            self.assertFalse(client.health()["ok"])
+        huge = ('{"n": ' + ("9" * 4305) + "}").encode("utf-8")
+        with mock.patch("http.client.HTTPConnection", return_value=_FakeConn(_FakeResp(200, [("Content-Length", str(len(huge)))], huge))):
+            self.assertFalse(client.health()["ok"])
+        deep = (b"[" * 70) + b"1" + (b"]" * 70)
+        with mock.patch("http.client.HTTPConnection", return_value=_FakeConn(_FakeResp(200, [("Content-Length", str(len(deep)))], deep))):
+            self.assertFalse(client.search(project="proj-alpha", query="auth")["ok"])
+        with mock.patch("http.client.HTTPConnection", return_value=_FakeConn(_FakeResp(200, [("Content-Length", "12")], b'{"ok":false}'))):
+            self.assertFalse(client.health()["ok"])
+        with mock.patch("http.client.HTTPConnection", return_value=_FakeConn(_FakeResp(200, [("Content-Length", "+15")], b'{"status":"ok"}'))):
+            self.assertFalse(client.health()["ok"])
+
+        # Zero semantic fallback on security refusal (302 redirect on search).
+        self.state.requests.clear()
+        self.state.force_redirect = True
+        refused = client.progressive_recall(query="a long enough semantic query string", project="proj-alpha")
+        self.assertTrue(refused["offline"])
+        self.assertEqual(len(self.state.requests), 1)
+        self.state.force_redirect = False
 
 
 if __name__ == "__main__":
