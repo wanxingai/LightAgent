@@ -37,8 +37,8 @@ _COMPARISON_OPERATORS = {
     ast.LtE: operator.le,
     ast.Gt: operator.gt,
     ast.GtE: operator.ge,
-    ast.In: operator.contains,
-    ast.NotIn: lambda left, right: not operator.contains(left, right),
+    ast.In: lambda left, right: left in right,
+    ast.NotIn: lambda left, right: left not in right,
     ast.Is: operator.is_,
     ast.IsNot: operator.is_not,
 }
