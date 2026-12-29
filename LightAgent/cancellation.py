@@ -6,6 +6,7 @@ import inspect
 from threading import Event, Lock
 from typing import Any, Callable
 from uuid import uuid4
+from weakref import WeakSet
 
 
 class CancellationToken:
@@ -24,6 +25,13 @@ class CancellationToken:
         self._event = Event()
         self._reason: str | None = None
         self._lock = Lock()
+        self._wakeup = Event()
+        self._children: WeakSet[CancellationToken] = WeakSet()
+        if parent is not None:
+            with parent._lock:
+                parent._children.add(self)
+            if parent.cancelled or parent._wakeup.is_set():
+                self._wakeup.set()
 
     @property
     def cancelled(self) -> bool:
@@ -44,7 +52,15 @@ class CancellationToken:
                 return False
             self._reason = reason or "cancelled"
             self._event.set()
-            return True
+        self._notify_waiters()
+        return True
+
+    def _notify_waiters(self) -> None:
+        with self._lock:
+            self._wakeup.set()
+            children = list(self._children)
+        for child in children:
+            child._notify_waiters()
 
     def child(self, *, run_id: str | None = None) -> "CancellationToken":
         return CancellationToken(parent=self, run_id=run_id or self.run_id)
@@ -54,9 +70,7 @@ class CancellationToken:
             return True
         if self.parent is None:
             return self._event.wait(timeout)
-        # Parent-aware waiting is cooperative; callers that need prompt wakeup
-        # should poll at their natural safe boundaries.
-        return self._event.wait(timeout) or self.parent.cancelled
+        return self._wakeup.wait(timeout) or self.parent.cancelled
 
 
 def accepts_keyword(function: Callable[..., Any], keyword: str) -> bool:
