@@ -85,7 +85,9 @@ Codex 的服务请求需要 `network_allowed=True`。内部工具不经过 Pytho
 
 ## 事件、取消与 DAG
 
-`on_backend_event` 接受 `BackendEvent(type, attempt_id, data)`。Codex 发出 started、原始 JSONL 事件和 finished；原生模式发出模型/工具阶段进度。外部调用另外保存 `backend.result`，记录外部 session ID 与目录。事件可能包含输入、文件内容和工具结果，应用展示或外传前应执行自己的脱敏策略。
+`on_backend_event` 接受 `BackendEvent(type, attempt_id, data)`。Codex 发出 started、JSONL 事件和 finished；原生模式发出模型/工具阶段进度。外部调用另外保存 `backend.result`，记录外部 session ID 与目录。事件可能包含输入、文件内容和工具结果，应用展示或外传前应执行自己的脱敏策略。
+
+从 v1.0.1 开始，Codex CLI 的 `error` 和 `turn.failed` 事件只保留错误分类提示，不透传原始诊断内容。认证失败时，可在本机运行 `codex login status` 检查登录状态。`CodexBackend.probe()` 只检查 CLI 版本和参数支持，不验证账号是否可用；探测超时必须为有限正数。探测后若请求已取消或超过截止时间，不再启动模型调用。
 
 `CancellationToken` 与 `arun()` 取消会通知执行层并等待进程组清理。超时/取消后的原生终端不可复用。清理覆盖本工具创建的进程组，不保证终止自行脱离进程组的宿主进程；长期实验不能通过无人管理的后台 shell 作业承载。原生模型请求采用剩余超时并关闭 OpenAI SDK 隐式重试；其他模型客户端与业务工具须遵守超时/取消契约，正在进行的任意 Python/网络调用无法强制安全杀死。
 

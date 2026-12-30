@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 import shutil
 import threading
@@ -52,6 +53,8 @@ class CodexBackend:
 
     def probe(self, *, token=None, timeout=10) -> BackendProbe:
         """Inspect installed CLI without a model request or reading credentials."""
+        if not math.isfinite(timeout) or timeout <= 0:
+            raise ValueError("timeout must be finite and positive")
         return self._probe(token or CancellationToken(), time.monotonic() + timeout)[1]
 
     def _probe(self, token, deadline):
@@ -156,6 +159,9 @@ class CodexBackend:
                 raise
             request.emit("backend.capabilities", backend=probe.backend, version=probe.version,
                          limitations=list(probe.limitations))
+            if request.cancellation_token.cancelled or time.monotonic() >= expires:
+                status = "cancelled" if request.cancellation_token.cancelled else "timed_out"
+                return BackendResult("", status, request.session_id, error=status)
             return self._run_turn(request, binary, stack, binding, expires)
 
     def _extra_binding(self):
@@ -237,14 +243,25 @@ class CodexBackend:
                         if isinstance(value, bool) or not isinstance(value, int) or value < 0:
                             raise BackendError("Codex emitted invalid token usage")
             elif kind in ("turn.failed", "error"):
-                failure = json.dumps(item.get("error", item.get("message", kind)), ensure_ascii=False)
+                # Backend events can be persisted in Session history. Keep
+                # the category, never forward raw CLI error payloads.
+                failure = self._diagnostic(json.dumps(item, ensure_ascii=False))
+                if kind == "turn.failed":
+                    item = {"type": kind, "error": {"message": failure}}
+                else:
+                    item = {"type": kind, "message": failure}
                 terminal = kind == "turn.failed"
             request.emit("backend.event", backend="codex", event=item)
 
         request.emit("backend.started", backend="codex", workspace=request.workspace)
+        remaining = expires - time.monotonic()
+        if request.cancellation_token.cancelled or remaining <= 0:
+            status = "cancelled" if request.cancellation_token.cancelled else "timed_out"
+            request.emit("backend.finished", backend="codex", status=status, session_id=session_id)
+            return BackendResult("", status, session_id, error=status)
         result = run_process(
             argv, cwd=request.workspace, token=request.cancellation_token,
-            timeout=max(0.001, expires - time.monotonic()), stdin=request.prompt.encode("utf-8"),
+            timeout=remaining, stdin=request.prompt.encode("utf-8"),
             output_limit=self.output_limit, on_stdout_line=event,
         )
         if result.status != "completed":
@@ -259,7 +276,7 @@ class CodexBackend:
         return BackendResult(content, status, session_id, usage, failure)
 
     @staticmethod
-    def _diagnostic(stderr, returncode):
+    def _diagnostic(stderr, returncode=None):
         """Return actionable categories without persisting raw CLI diagnostics."""
         value = stderr.lower()
         categories = (
@@ -274,5 +291,7 @@ class CodexBackend:
         )
         for terms, message in categories:
             if any(term in value for term in terms):
-                return f"{message} (exit={returncode})"
+                return message if returncode is None else f"{message} (exit={returncode})"
+        if returncode is None:
+            return "Codex reported a turn error; check the local CLI diagnostics"
         return f"Codex exit={returncode}; missing successful final result"

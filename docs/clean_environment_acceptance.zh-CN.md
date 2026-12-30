@@ -1,6 +1,38 @@
 # 干净环境与持续负载验收
 
-验收入口位于 `tests/acceptance`。历史实测结果见 [v1.0.0 验收记录](v100_validation.zh-CN.md)，不要把脚本存在、短试跑通过或可选测试跳过当作发布通过。
+验收入口位于 `tests/acceptance`。历史实测结果见 [v1.0.0 验收记录](v100_validation.zh-CN.md) 和 [v1.0.1 验收记录](v101_validation.zh-CN.md)，不要把脚本存在、短试跑通过或可选测试跳过当作发布通过。
+
+## 候选 wheel 与可选依赖
+
+以下为 POSIX 示例。从干净的候选源码根目录执行，构建和安装都在临时目录完成。每个组合使用**独立** venv，避免上一次安装残留的 SDK 掩盖依赖缺失。需要可从包索引或本地缓存安装依赖，测试本身不调用真实模型。
+
+```bash
+set -e
+out="$(mktemp -d)"
+python -m pip wheel --no-deps --wheel-dir "$out/wheels" .
+wheel="$(find "$out/wheels" -name '*.whl' -print -quit)"
+for profile in base mcp mem0 langfuse litellm oss nos signing mcp,mem0 all; do
+  python -m venv "$out/$profile"
+  py="$out/$profile/bin/python"
+  spec="$wheel"
+  if [ "$profile" != base ]; then spec="$wheel[$profile]"; fi
+  "$py" -m pip install "$spec"
+  "$py" -I tests/acceptance/installed_profile.py "$wheel" "$profile"
+done
+```
+
+脚本先运行 `pip check`，再核对包路径、候选 wheel 内的 Python 源文件、版本、extras 声明、SDK 接口、Skills、工具桥及模拟模型调用。成功时输出包含 wheel SHA-256 和 SDK 版本的 JSON。基础包不得包含六个可选 SDK；选择性安装允许传递依赖，例如 MCP 依赖 cryptography。安装和导入成功不代表远端服务联调成功。
+
+## 真实 Codex CLI（手动启用）
+
+仅在支持的 POSIX 环境中使用已登录的 Codex CLI。先检查 `codex --version` 和 `codex login status`，在已安装候选版本与 pytest 的环境中执行：
+
+```bash
+LIGHTAGENT_CODEX_INTEGRATION=1 python -m pytest -q \
+  tests/integration/test_codex_backend_opt_in.py::test_real_codex_workspace_resume_cancel_and_recover
+```
+
+此用例会消耗账号用量。它在临时工作区复制随机标记文件，中断一次恢复请求，再从新的后端实例继续同一会话。只选择该用例，不启用 LightResearch 联合场景。不要将凭据、会话绑定、原始事件或工作区文件提交到仓库。
 
 ## Python 3.10–3.13 干净矩阵
 

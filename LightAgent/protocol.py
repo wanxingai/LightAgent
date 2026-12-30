@@ -273,21 +273,28 @@ class MemoryPolicy:
             return self.allow_unattributed_results
 
         metadata = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
-        item_user_id = (
-            item.get("user_id")
-            or item.get("userId")
-            or metadata.get("user_id")
-            or metadata.get("userId")
-        )
         if self._blocks_prompt_injection(item, metadata):
             return False
 
-        if item_user_id is None:
-            return self.allow_unattributed_results
-
         allowed = {str(original_user_id), str(scoped_user_id)}
-        if str(item_user_id) not in allowed:
-            return False
+        if self.allow_unattributed_results:
+            # Preserve the legacy first-match behavior for permissive adapters.
+            owner = (item.get("user_id") or item.get("userId")
+                     or metadata.get("user_id") or metadata.get("userId"))
+            if owner is None:
+                return True
+            if str(owner) not in allowed:
+                return False
+        else:
+            owners = [
+                record[key] for record in (item, metadata)
+                for key in ("user_id", "userId") if key in record
+            ]
+            if not owners or any(
+                owner is None or not str(owner).strip() or str(owner) not in allowed
+                for owner in owners
+            ):
+                return False
 
         return (
             self._allows_value(item, metadata, ("source", "memory_source"), self.allowed_sources)
