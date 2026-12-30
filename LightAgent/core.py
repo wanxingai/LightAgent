@@ -2410,7 +2410,6 @@ class LightAgent:
                     output_reasoning_content = ""
                     calls_by_index = {}
                     tool_responses = []  # 用于存储所有工具调用的结果
-                    finish_called = False  # 标记是否调用了finish工具
                     last_chunk = None
 
                     for chunk in response:
@@ -2599,7 +2598,6 @@ class LightAgent:
 
                                         # 检查是否调用了finish工具
                                         if tool_name == 'finish':
-                                            finish_called = True
                                             self.log("INFO", "finish_tool_called", {"response": combined_response})
                                             self._finish_run(
                                                 success=True,
@@ -2607,6 +2605,7 @@ class LightAgent:
                                                 stage="finish_tool",
                                                 extra={"finish_tool": True},
                                             )
+                                            return
 
                                     except json.JSONDecodeError as e:
                                         error_msg = format_error_code("LA-JSON", f"{str(e)}; arguments: {arguments}")
@@ -2644,10 +2643,6 @@ class LightAgent:
                                         )
                                         tool_responses.append(error_msg)
                                         yield {"name": tool_name, "title": tool_title, "error": error_msg}
-
-                            # 如果调用了finish工具，则结束处理
-                            if finish_called:
-                                return
 
                             tool_iterations += 1
                             if tool_iterations >= max_tool_iterations:

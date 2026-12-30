@@ -230,6 +230,41 @@ def test_stream_preserves_parallel_tool_deltas_and_result_ids(first_index):
     ]
 
 
+def test_stream_stops_at_finish_in_a_batch():
+    events = []
+
+    def lifecycle(ctx):
+        if ctx.phase in {"on_error", "after_run"}:
+            events.append(ctx.phase)
+
+    def finish():
+        events.append("finish")
+        return "done"
+
+    def later():
+        events.append("later")
+        return "too late"
+
+    def call(index, name):
+        function = SimpleNamespace(name=name, arguments="{}")
+        return SimpleNamespace(index=index, id=f"call_{index}", function=function)
+
+    for tool in (finish, later):
+        tool.tool_info = {"tool_name": tool.__name__, "tool_description": tool.__name__, "tool_params": []}
+
+    delta = SimpleNamespace(content=None, tool_calls=[call(0, "finish"), call(1, "later")])
+    choice = SimpleNamespace(delta=delta, finish_reason="tool_calls")
+    agent = make_agent(hooks=[lifecycle])
+    attach_client(agent, SimpleNamespace(create=lambda **kwargs: iter([SimpleNamespace(choices=[choice])])))
+
+    list(agent.run("finish", tools=[finish, later], stream=True, trace=True))
+
+    assert events == ["finish", "after_run"]
+    ends = [event for event in agent.export_trace() if event["type"] == "run_end"]
+    assert len(ends) == 1
+    assert ends[0]["data"]["stage"] == "finish_tool"
+
+
 def test_stream_tool_loop_stops_at_max_retry():
     agent = make_agent()
     completions = attach_client(agent, LoopingStreamToolCallCompletions(max_create_calls=2))
