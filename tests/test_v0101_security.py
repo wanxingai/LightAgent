@@ -30,6 +30,22 @@ def test_safe_expression_evaluates_data_only_operations():
     assert evaluate_safe_expression("3 < 4 and 8 != 9") is True
 
 
+def test_safe_expression_membership_operators_preserve_operand_order():
+    assert evaluate_safe_expression("1 in [1, 2, 3]") is True
+    assert evaluate_safe_expression("4 in [1, 2, 3]") is False
+    assert evaluate_safe_expression("4 not in [1, 2, 3]") is True
+    assert evaluate_safe_expression("1 not in [1, 2, 3]") is False
+    assert evaluate_safe_expression("'a' in 'abc'") is True
+    assert evaluate_safe_expression("'abc' in 'a'") is False
+    assert evaluate_safe_expression("'a' not in 'abc'") is False
+    assert evaluate_safe_expression("'k' in {'k': 1}") is True
+
+    with pytest.raises(SafeExpressionError):
+        evaluate_safe_expression("1 in 2")
+    with pytest.raises(SafeExpressionError):
+        evaluate_safe_expression("1 not in 2")
+
+
 @pytest.mark.parametrize("expression", [
     "__import__('os')",
     "open('secret.txt')",
