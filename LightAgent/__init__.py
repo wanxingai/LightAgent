@@ -372,6 +372,9 @@ __all__ += ["AgentService", "AgentHandle", "ChatHandle", "ServiceStartupError", 
 
 
 def __getattr__(name):
+    if name in ("ClaudeMemClient", "ClaudeMemMemory"):
+        from . import claude_mem
+        return getattr(claude_mem, name)
     if name == "MCPClientManager":
         from .mcp_client_manager import MCPClientManager
         return MCPClientManager
