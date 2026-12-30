@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import List, Dict, Any, Optional, Union
 from dataclasses import dataclass, field
 import logging
+from xml.sax.saxutils import escape
 
 
 @dataclass
@@ -176,9 +177,9 @@ class SkillManager:
 
         for skill in self.skills.values():
             xml_parts.append(f'  <skill>')
-            xml_parts.append(f'    <name>{skill.name}</name>')
-            xml_parts.append(f'    <description>{skill.description}</description>')
-            xml_parts.append(f'    <location>{os.path.join(skill.path, "SKILL.md")}</location>')
+            xml_parts.append(f'    <name>{escape(str(skill.name))}</name>')
+            xml_parts.append(f'    <description>{escape(str(skill.description))}</description>')
+            xml_parts.append(f'    <location>{escape(os.path.join(skill.path, "SKILL.md"))}</location>')
             xml_parts.append(f'  </skill>')
 
         xml_parts.append('</available_skills>')
