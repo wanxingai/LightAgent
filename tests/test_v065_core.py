@@ -2,6 +2,8 @@ import asyncio
 import json
 from types import SimpleNamespace
 
+import pytest
+
 from LightAgent import (
     AsyncToolDispatcher,
     LightAgent,
@@ -183,6 +185,84 @@ def test_stream_default_remains_generator_and_event_is_opt_in():
     assert isinstance(event, StreamEvent)
     assert event.type == "error"
     assert str(event.data).startswith("[LA-429]")
+
+
+@pytest.mark.parametrize("first_index", [0, 1])
+def test_stream_preserves_parallel_tool_deltas_and_result_ids(first_index):
+    def delta(index, args, call_id=None):
+        function = SimpleNamespace(name="runtime_add" if call_id else None, arguments=args)
+        return SimpleNamespace(index=index, id=call_id, function=function)
+
+    def chunk(*calls, finish_reason=None, content=None):
+        change = SimpleNamespace(content=content, tool_calls=list(calls))
+        return SimpleNamespace(choices=[SimpleNamespace(delta=change, finish_reason=finish_reason)])
+
+    requests = []
+
+    def create(**params):
+        requests.append(list(params["messages"]))
+        if len(requests) == 1:
+            starts = [delta(0, '{"a":1,', "call_a"), delta(1, '{"a":3,', "call_b")]
+            return iter([
+                chunk(starts[first_index], starts[1 - first_index]),
+                chunk(delta(1, '"b":4}'), delta(0, '"b":2}')),
+                chunk(finish_reason="tool_calls"),
+            ])
+        return iter([chunk(content="done", finish_reason="stop")])
+
+    agent = make_agent()
+    attach_client(agent, SimpleNamespace(create=create))
+
+    chunks = list(agent.run("add two pairs", tools=[runtime_add], stream=True))
+
+    assert len(requests) == 2
+    outputs = [json.loads(part["output"]) for part in chunks if isinstance(part, dict) and "output" in part]
+    assert outputs == [{"result": 3}, {"result": 7}]
+    assistant, *results = requests[1][len(requests[0]):]
+    assert assistant["role"] == "assistant"
+    assert [(call["id"], json.loads(call["function"]["arguments"])) for call in assistant["tool_calls"]] == [
+        ("call_a", {"a": 1, "b": 2}),
+        ("call_b", {"a": 3, "b": 4}),
+    ]
+    assert [(r["role"], r["tool_call_id"], json.loads(r["content"])) for r in results] == [
+        ("tool", "call_a", {"result": 3}),
+        ("tool", "call_b", {"result": 7}),
+    ]
+
+
+def test_stream_stops_at_finish_in_a_batch():
+    events = []
+
+    def lifecycle(ctx):
+        if ctx.phase in {"on_error", "after_run"}:
+            events.append(ctx.phase)
+
+    def finish():
+        events.append("finish")
+        return "done"
+
+    def later():
+        events.append("later")
+        return "too late"
+
+    def call(index, name):
+        function = SimpleNamespace(name=name, arguments="{}")
+        return SimpleNamespace(index=index, id=f"call_{index}", function=function)
+
+    for tool in (finish, later):
+        tool.tool_info = {"tool_name": tool.__name__, "tool_description": tool.__name__, "tool_params": []}
+
+    delta = SimpleNamespace(content=None, tool_calls=[call(0, "finish"), call(1, "later")])
+    choice = SimpleNamespace(delta=delta, finish_reason="tool_calls")
+    agent = make_agent(hooks=[lifecycle])
+    attach_client(agent, SimpleNamespace(create=lambda **kwargs: iter([SimpleNamespace(choices=[choice])])))
+
+    list(agent.run("finish", tools=[finish, later], stream=True, trace=True))
+
+    assert events == ["finish", "after_run"]
+    ends = [event for event in agent.export_trace() if event["type"] == "run_end"]
+    assert len(ends) == 1
+    assert ends[0]["data"]["stage"] == "finish_tool"
 
 
 def test_stream_tool_loop_stops_at_max_retry():
