@@ -36,6 +36,21 @@ def test_sqlite_fts_ingest_search_citation_and_scope(tmp_path):
     assert provider.search("checkpoint", owner_id="team-b") == []
 
 
+def test_reingesting_a_document_replaces_its_search_entries(tmp_path):
+    provider = SqliteFTSRetrievalProvider(tmp_path / "rag.sqlite3", chunk_size=100, chunk_overlap=0)
+    provider.ingest(RetrievalDocument(
+        document_id="policy",
+        content="refund thirty days".ljust(100) + "second chunk",
+    ))
+    provider.ingest(RetrievalDocument(document_id="policy", content="refund seven days"))
+    provider.ingest(RetrievalDocument(document_id="faq", content="ask for a refund"))
+
+    assert provider.search("thirty") == []
+    assert provider.search("second") == []
+    assert [item.content for item in provider.search("seven")] == ["refund seven days"]
+    assert sorted(item.document_id for item in provider.search("refund", limit=2)) == ["faq", "policy"]
+
+
 def test_rag_provider_can_be_invoked_through_registry(tmp_path):
     provider = SqliteFTSRetrievalProvider(tmp_path / "rag.sqlite3")
     registry = CapabilityRegistry()

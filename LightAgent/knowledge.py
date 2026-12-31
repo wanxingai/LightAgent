@@ -159,13 +159,14 @@ class SqliteFTSRetrievalProvider(BaseCapabilityProvider):
         chunks = self._chunks(value.content)
         with self._connect() as connection:
             connection.execute("PRAGMA foreign_keys=ON")
+            # Read these first: replacing the document cascades to rag_chunks.
+            old_chunks = connection.execute(
+                "SELECT chunk_id FROM rag_chunks WHERE document_id = ?", (value.document_id,)
+            ).fetchall()
             connection.execute(
                 "INSERT OR REPLACE INTO rag_documents(document_id, payload) VALUES (?, ?)",
                 (value.document_id, json.dumps(value.to_dict(), ensure_ascii=False)),
             )
-            old_chunks = connection.execute(
-                "SELECT chunk_id FROM rag_chunks WHERE document_id = ?", (value.document_id,)
-            ).fetchall()
             if self._fts5:
                 connection.executemany(
                     "DELETE FROM rag_chunks_fts WHERE chunk_id = ?",
