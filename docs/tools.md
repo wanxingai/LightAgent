@@ -225,7 +225,8 @@ The `AsyncToolDispatcher` serializes all tool return values before passing them
 back to the model:
 
 - `None` returns `"Tool executed successfully (no output)"`.
-- `dict` or `list` is serialized as JSON.
+- `dict` or `list` is serialized as JSON. Values JSON has no type for, such as
+  `datetime`, `Decimal` or `UUID`, are written as strings.
 - Other types are returned as their string representation.
 
 This ensures compatibility with the OpenAI API requirement that tool content be

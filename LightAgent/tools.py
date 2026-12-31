@@ -358,7 +358,11 @@ class AsyncToolDispatcher:
         if result is None:
             return "Tool executed successfully (no output)"
         elif isinstance(result, (dict, list)):
-            return json.dumps(result, ensure_ascii=False)
+            # 工具已执行完毕，返回值含 datetime、Decimal 等非 JSON 类型时不能报告为执行失败
+            try:
+                return json.dumps(result, ensure_ascii=False, default=str)
+            except (TypeError, ValueError):
+                return str(result)
         else:
             return str(result)
 
